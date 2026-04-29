@@ -683,7 +683,8 @@
                                 const ratingIdx = headers.findIndex(h => h.includes('star rating'));
                                 const textIdx = headers.findIndex(h => h.includes('review text'));
                                 const titleIdx = headers.findIndex(h => h.includes('review title'));
-                                const dateIdx = headers.findIndex(h => h.includes('submit date'));
+                                const submitDateIdx = headers.findIndex(h => h.includes('submit date'));
+                                const updateDateIdx = headers.findIndex(h => h.includes('last update date'));
 
                                 if (ratingIdx === -1) {
                                     console.warn("Invalid Google CSV");
@@ -702,14 +703,40 @@
                                         const title = row[titleIdx];
                                         body = body ? `${title}\n${body}` : title;
                                     }
-                                    const dateStr = (dateIdx !== -1 && row[dateIdx]) ? row[dateIdx] : null;
+
+                                    // Prefer Update Date (recent activity) over Submit Date
+                                    let dateStr = null;
+                                    if (updateDateIdx !== -1 && row[updateDateIdx]) dateStr = row[updateDateIdx];
+                                    else if (submitDateIdx !== -1 && row[submitDateIdx]) dateStr = row[submitDateIdx];
+
+                                    // Robust Date Parsing
+                                    const parseDateString = (str) => {
+                                        if (!str) return new Date();
+                                        str = str.trim();
+                                        // 1. Try ISO YYYY-MM-DD or YYYY-MM-DD HH:MM:SS
+                                        if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+                                            return new Date(str);
+                                        }
+                                        // 2. Try German DD.MM.YYYY
+                                        if (/^\d{1,2}\.\d{1,2}\.\d{4}/.test(str)) {
+                                            const parts = str.split('.');
+                                            return new Date(`${parts[2]}-${parts[1]}-${parts[0]}`);
+                                        }
+                                        // 3. Try US MM/DD/YYYY or MM/DD/YY (Google often uses MMM DD, YYYY like "Oct 22, 2025")
+                                        // Fallback to standard
+                                        return new Date(str);
+                                    };
+
+                                    const parsedDate = parseDateString(dateStr);
+                                    // Check for Invalid Date
+                                    const validDate = isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
                                     reviews.push({
                                         source: 'google',
                                         author: 'Google User',
                                         rating,
                                         content: body || '[No written review]',
-                                        date: dateStr ? new Date(dateStr) : new Date()
+                                        date: validDate
                                     });
                                 }
                                 resolve(reviews);

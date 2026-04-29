@@ -187,70 +187,97 @@ class StoreService {
     }
   }
 
-  /// Fetches reviews directly from Apple RSS feed
+  /// Fetches reviews directly from Apple RSS feed (up to 10 pages, 50 per page)
   Future<List<Review>> fetchAppleReviews(
     String appId, {
     String country = 'ch',
+    int maxPages = 10,
   }) async {
     try {
-      final url = Uri.parse(
-        'https://itunes.apple.com/$country/rss/customerreviews/id=$appId/sortBy=mostRecent/json',
-      );
-      print('Fetching reviews from: $url');
+      final List<Review> allReviews = [];
+      final Set<String> seenReviewIds = {};
 
-      final response = await http.get(url);
+      for (int page = 1; page <= maxPages; page++) {
+        final url = Uri.parse(
+          'https://itunes.apple.com/$country/rss/customerreviews/page=$page/id=$appId/sortBy=mostRecent/json',
+        );
+        print('Fetching Apple reviews from: $url');
 
-      if (response.statusCode != 200) {
-        throw Exception('Failed to load reviews: ${response.statusCode}');
-      }
+        final response = await http.get(url);
 
-      final data = json.decode(response.body);
-      final feed = data['feed'];
-
-      if (feed == null || !feed.containsKey('entry')) {
-        return [];
-      }
-
-      final entries = feed['entry'];
-      List<dynamic> entryList = [];
-      if (entries is List) {
-        entryList = entries;
-      } else {
-        entryList = [entries];
-      }
-
-      final List<Review> reviews = [];
-
-      for (var entry in entryList) {
-        try {
-          final author = entry['author']?['name']?['label'] ?? 'Anonymous';
-          final title = entry['title']?['label'] ?? '';
-          final content = entry['content']?['label'] ?? '';
-          final ratingStr = entry['im:rating']?['label'] ?? '0';
-          final rating = double.tryParse(ratingStr) ?? 0.0;
-
-          // Apple doesn't provide easy date in JSON RSS, but we can try 'updated'
-          // Format usually: 2023-10-27T02:00:00-07:00
-          DateTime date = DateTime.now();
-          if (entry['updated'] != null) {
-            date =
-                DateTime.tryParse(entry['updated']['label']) ?? DateTime.now();
+        if (response.statusCode != 200) {
+          if (page == 1) {
+            throw Exception('Failed to load reviews: ${response.statusCode}');
+          } else {
+            // Stop if pages beyond 1 fail (might be out of bounds)
+            print('Stopped fetching Apple reviews at page $page due to status code ${response.statusCode}');
+            break;
           }
+        }
 
-          reviews.add(
-            Review(
-              author: author,
-              rating: rating,
-              content: title.isNotEmpty ? "$title\n$content" : content,
-              date: date,
-              source: ReviewSource.apple,
-            ),
-          );
-        } catch (e) {
-          print("Error parsing entry: $e");
+        final data = json.decode(response.body);
+        final feed = data['feed'];
+
+        if (feed == null || !feed.containsKey('entry')) {
+          break; // No more entries
+        }
+
+        final entries = feed['entry'];
+        List<dynamic> entryList = [];
+        if (entries is List) {
+          entryList = entries;
+        } else {
+          entryList = [entries];
+        }
+
+        int addedThisPage = 0;
+
+        for (var entry in entryList) {
+          try {
+            final reviewId = entry['id']?['label']?.toString() ?? '';
+            // If we already have this review, skip
+            if (reviewId.isNotEmpty && seenReviewIds.contains(reviewId)) {
+              continue;
+            }
+            if (reviewId.isNotEmpty) {
+              seenReviewIds.add(reviewId);
+            }
+
+            final author = entry['author']?['name']?['label'] ?? 'Anonymous';
+            final title = entry['title']?['label'] ?? '';
+            final content = entry['content']?['label'] ?? '';
+            final ratingStr = entry['im:rating']?['label'] ?? '0';
+            final rating = double.tryParse(ratingStr) ?? 0.0;
+
+            DateTime date = DateTime.now();
+            if (entry['updated'] != null) {
+              date = DateTime.tryParse(entry['updated']['label']) ?? DateTime.now();
+            }
+
+            allReviews.add(
+              Review(
+                author: author,
+                rating: rating,
+                content: title.isNotEmpty ? "$title\n$content" : content,
+                date: date,
+                source: ReviewSource.apple,
+              ),
+            );
+            addedThisPage++;
+          } catch (e) {
+            print("Error parsing Apple entry: $e");
+          }
+        }
+
+        // If no new unique reviews were added in this page, we've probably hit the end
+        if (addedThisPage == 0) {
+          print('No new reviews found on page $page, stopping pagination.');
+          break;
         }
       }
-      return reviews;
+
+      print('Total Apple reviews fetched: ${allReviews.length}');
+      return allReviews;
     } catch (e) {
       print("Error fetching Apple reviews: $e");
       rethrow;
